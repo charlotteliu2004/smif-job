@@ -1,12 +1,17 @@
 name: Job Bot
 
 on:
-  workflow_dispatch:
+  workflow_dispatch:        # the Cloudflare doorbell triggers this within ~1 min of a change
+    inputs:
+      test_post:
+        description: "Test: post the finance roles added in the last 24 hours"
+        type: boolean
+        default: false
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/5 * * * *"   # backup check in case the doorbell misses one
 
 permissions:
-  contents: write
+  contents: write           # lets the bot save seen.json back to the repo
 
 concurrency:
   group: job-bot
@@ -23,6 +28,7 @@ jobs:
         run: python3 job_bot.py
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          TEST_POST: ${{ inputs.test_post }}
 
       - name: Save list of posted jobs
         run: |
