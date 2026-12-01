@@ -1,43 +1,32 @@
-// Cloudflare Worker "doorbell" for the SMIF Job Bot.
-// Every minute it asks GitHub whether the internship list just changed.
-// If it did, it starts the Job Bot workflow right away.
-//
-// Settings to add in Cloudflare (Settings > Variables and Secrets):
-//   GITHUB_TOKEN  (secret)  fine-grained token with Actions: read and write on your bot repo
-//   BOT_REPO      (text)    your repo, like "your-username/smif-job-bot"
+name: Job Bot
 
-const SOURCE_REPO = "SimplifyJobs/Summer2027-Internships";
-const SOURCE_FILE = ".github/scripts/listings.json";
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
 
-export default {
-  async scheduled(event, env, ctx) {
-    const headers = {
-      Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "smif-job-bot",
-    };
+permissions:
+  contents: write
 
-    const check = await fetch(
-      `https://api.github.com/repos/${SOURCE_REPO}/commits?sha=dev&per_page=1&path=${encodeURIComponent(SOURCE_FILE)}`,
-      { headers }
-    );
-    if (!check.ok) {
-      console.log("GitHub check failed:", check.status);
-      return;
-    }
+concurrency:
+  group: job-bot
+  cancel-in-progress: false
 
-    const [latest] = await check.json();
-    const changedAt = new Date(latest.commit.committer.date).getTime();
-    if (Date.now() - changedAt > 90_000) return; // nothing new in the last 90 seconds
+jobs:
+  post-jobs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
 
-    const run = await fetch(
-      `https://api.github.com/repos/${env.BOT_REPO}/actions/workflows/job-bot.yml/dispatches`,
-      {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ ref: "main" }),
-      }
-    );
-    console.log("List changed, triggered Job Bot:", run.status);
-  },
-};
+      - name: Post new listings to Slack
+        run: python3 job_bot.py
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Save list of posted jobs
+        run: |
+          git config user.name "job-bot"
+          git config user.email "job-bot@users.noreply.github.com"
+          git add seen.json
+          git diff --cached --quiet || (git commit -m "Update seen jobs" && git push)
