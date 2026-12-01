@@ -56,19 +56,23 @@ def fetch_listings(url):
         return json.load(resp)
 
 
-PHD_TITLE = re.compile(r"\b(ph\.?d|postdoc\w*|post-doc\w*|predoc\w*|pre-doc\w*|doctoral)\b", re.IGNORECASE)
+GRAD_ONLY_TITLE = re.compile(
+    r"\b(ph\.?d|postdoc\w*|post-doc\w*|predoc\w*|pre-doc\w*|doctoral|mba|master'?s)\b",
+    re.IGNORECASE,
+)
 
 
-def requires_phd(job):
+def grad_only(job):
+    """True if the role isn't open to bachelor's students (master's/PhD/MBA only)."""
     degrees = set(job.get("degrees") or [])
-    if degrees and not degrees & {"Bachelor's", "Master's"} and "PhD" in degrees:
-        return True  # PhD listed, no bachelor's or master's option
-    return bool(PHD_TITLE.search(job.get("title", "")))
+    if degrees and "Bachelor's" not in degrees:
+        return True
+    return bool(GRAD_ONLY_TITLE.search(job.get("title", "")))
 
 
 def is_finance(job):
     title = job.get("title", "")
-    if EXCLUDE_KEYWORDS.search(title) or requires_phd(job):
+    if EXCLUDE_KEYWORDS.search(title) or grad_only(job):
         return False
     return job.get("category") in FINANCE_CATEGORIES or bool(FINANCE_KEYWORDS.search(title))
 
