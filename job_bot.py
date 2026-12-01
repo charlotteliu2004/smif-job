@@ -77,30 +77,103 @@ def is_finance(job):
     return job.get("category") in FINANCE_CATEGORIES or bool(FINANCE_KEYWORDS.search(title))
 
 
+# Tags people can search for in Slack. A job can get more than one.
+ROLE_TAGS = [
+    ("ib-role", r"investment bank|\bib\b|m&a|mergers|capital markets|leveraged finance|"
+                r"restructuring|corporate finance|ecm|dcm|coverage"),
+    ("am-role", r"asset management|investment management|wealth|portfolio manag|"
+                r"investment analyst|\bfunds?\b|equity research"),
+    ("trading-role", r"trading|trader|sales (?:&|and) trading|\bmarkets\b|structuring"),
+    ("pe-vc-role", r"private equity|venture|growth equity|private credit"),
+    ("consulting-role", r"consult|advisory"),
+    ("quant-role", r"quant"),
+]
+US_STATES = (
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV "
+    "NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC"
+).split()
+US_NAMES = {"NYC", "SF", "LA", "South SF", "Remote in USA", "United States", "USA", "US",
+            "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut",
+            "Delaware", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa",
+            "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan",
+            "Minnesota", "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada",
+            "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina",
+            "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island",
+            "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont",
+            "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming"}
+
+
+def is_us(location):
+    loc = location.strip()
+    return loc in US_NAMES or loc.split(", ")[-1] in US_STATES
+
+
+def job_tags(job):
+    title = job.get("title", "")
+    tags = [tag for tag, pattern in ROLE_TAGS if re.search(pattern, title, re.IGNORECASE)]
+    if job.get("category") in FINANCE_CATEGORIES and "quant-role" not in tags:
+        tags.append("quant-role")
+    if not tags:
+        tags.append("finance-role")
+    locations = job.get("locations") or []
+    if any(is_us(l) for l in locations):
+        tags.append("us-role")
+    if locations and not all(is_us(l) for l in locations):
+        tags.append("intl-role")
+    return tags
+
+
+COLORS = {"Internship": "#2E6FD8", "New grad": "#1D9E75"}
+ICONS = {"Internship": ":briefcase:", "New grad": ":mortar_board:"}
+
+
 def slack_message(job, kind):
-    locations = job.get("locations") or ["Location not listed"]
+    locations = job.get("locations") or ["Not listed"]
     where = ", ".join(locations[:3])
     if len(locations) > 3:
         where += f" +{len(locations) - 3} more"
     tag = "Quant" if job.get("category") in FINANCE_CATEGORIES else "Finance"
     company = job.get("company_name", "Unknown company")
-    title = job.get("title", "Internship")
-    text = f"*{company}* · {title}\n:round_pushpin: {where}  ·  _{kind} · {tag}_"
+    title = job.get("title", "Role")
+    posted = time.strftime("%b %d", time.gmtime(job.get("date_posted", time.time())))
+
+    fields = [
+        {"type": "mrkdwn", "text": f"*Location*\n{where}"},
+        {"type": "mrkdwn", "text": f"*Type*\n{kind} · {tag}"},
+    ]
+    terms = [t for t in (job.get("terms") or []) if t and t != "N/A"]
+    if terms:
+        fields.append({"type": "mrkdwn", "text": f"*Term*\n{', '.join(terms[:3])}"})
+    degrees = list(dict.fromkeys(job.get("degrees") or []))  # drop duplicates
+    if degrees:
+        fields.append({"type": "mrkdwn", "text": f"*Degree*\n{', '.join(degrees)}"})
     if job.get("sponsorship") == "Does Not Offer Sponsorship":
-        text += "  ·  :passport_control: No sponsorship"
+        fields.append({"type": "mrkdwn", "text": "*Sponsorship*\nNot offered"})
+    elif job.get("sponsorship") == "U.S. Citizenship is Required":
+        fields.append({"type": "mrkdwn", "text": "*Citizenship*\nU.S. citizens only"})
+
+    tags = "  ".join(f"`{t}`" for t in job_tags(job))
     return {
-        "text": f"{kind}: {company} · {title}",
-        "blocks": [
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": text},
-                "accessory": {
-                    "type": "button",
-                    "text": {"type": "plain_text", "text": "Apply"},
-                    "url": job["url"],
-                },
-            }
+        "text": f"{kind}: {company} · {title}",  # notification preview
+        "blocks": [  # small searchable tag line above the card
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": f":label: {tags}"}]}
         ],
+        "attachments": [{
+            "color": COLORS.get(kind, "#888780"),
+            "blocks": [
+                {"type": "header", "text": {"type": "plain_text", "emoji": True,
+                                            "text": f"{ICONS.get(kind, '')} {company}"[:150]}},
+                {"type": "section", "text": {"type": "mrkdwn", "text": f"*{title}*"}},
+                {"type": "section", "fields": fields},
+                {"type": "actions", "elements": [{
+                    "type": "button", "style": "primary",
+                    "text": {"type": "plain_text", "text": "Apply now"},
+                    "url": job["url"],
+                }]},
+                {"type": "context", "elements": [
+                    {"type": "mrkdwn", "text": f"Posted {posted} · via Simplify"}]},
+            ],
+        }],
     }
 
 
@@ -141,6 +214,7 @@ def main():
         for job, kind in recent[:MAX_POSTS_PER_RUN]:
             payload = slack_message(job, kind)
             payload["text"] = "[Test] " + payload["text"]
+            payload["attachments"][0]["blocks"][-1]["elements"][0]["text"] += " · Test post"
             if DRY_RUN:
                 print("WOULD POST TEST:", payload["text"])
             else:
