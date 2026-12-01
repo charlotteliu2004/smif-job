@@ -27,6 +27,7 @@ SOURCES = {
 SEEN_FILE = "seen.json"
 WEBHOOK_URL = os.environ.get("SLACK_WEBHOOK_URL", "")
 DRY_RUN = os.environ.get("DRY_RUN") == "1"  # print instead of posting
+TEST_POST = os.environ.get("TEST_POST") == "true"  # post the newest finance job once, as a test
 
 # Which roles count as "finance". Edit these to change what gets posted.
 FINANCE_CATEGORIES = {"Quant", "Quantitative Finance"}
@@ -112,6 +113,27 @@ def load_seen():
 def main():
     if not WEBHOOK_URL and not DRY_RUN:
         raise SystemExit("SLACK_WEBHOOK_URL is not set.")
+
+    if TEST_POST:
+        # Test: post the finance roles added in the last 24 hours (both lists).
+        day_ago = time.time() - 86400
+        recent = []
+        for name, (kind, url) in SOURCES.items():
+            for j in fetch_listings(url):
+                if (j.get("id") and j.get("url") and j.get("active")
+                        and is_finance(j) and j.get("date_posted", 0) >= day_ago):
+                    recent.append((j, kind))
+        recent.sort(key=lambda pair: pair[0].get("date_posted", 0))
+        for job, kind in recent[:MAX_POSTS_PER_RUN]:
+            payload = slack_message(job, kind)
+            payload["text"] = "[Test] " + payload["text"]
+            if DRY_RUN:
+                print("WOULD POST TEST:", payload["text"])
+            else:
+                post_to_slack(payload)
+                time.sleep(1.1)
+        print(f"Sent {len(recent[:MAX_POSTS_PER_RUN])} test post(s) from the last 24 hours.")
+        return
 
     seen = load_seen()
     cutoff = time.time() - MAX_AGE_DAYS * 86400
